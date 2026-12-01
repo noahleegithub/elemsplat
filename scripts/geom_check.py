@@ -62,10 +62,14 @@ def main():
 
         s, t, h = (z["stha"][:, i].astype(np.float64) for i in range(3))
         hw = float(z["half_width_m"])
-        on_deck = (np.abs(h) < 0.15) & (np.abs(t) < hw - 0.5) & (s > st[0]) & (s < st[-1])
-        ns = max(1, int(np.ceil((st[-1] - st[0]) / a.cell)))
-        nt = max(1, int(np.ceil(2 * (hw - 0.5) / a.cell)))
-        ij = np.floor((s[on_deck] - st[0]) / a.cell).astype(int)
+        # express stations in the documented frame: pier 1 sits at 27.432 m, so every method is
+        # scored on the same grid instead of on its own (possibly broken) span extent
+        s_doc = (s - st[1]) * corr + a.side
+        total = 2 * a.side + a.span
+        on_deck = (np.abs(h) < 0.15) & (np.abs(t) < hw - 0.5) & (s_doc > 0) & (s_doc < total)
+        ns = int(np.ceil(total / a.cell))
+        nt = int(np.ceil(2 * (hw - 0.5) / a.cell))
+        ij = np.floor(s_doc[on_deck] / a.cell).astype(int)
         it = np.floor((t[on_deck] + hw - 0.5) / a.cell).astype(int)
         key_cell = ij * 10000 + it
         uniq, cnt = np.unique(key_cell, return_counts=True)
