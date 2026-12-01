@@ -45,15 +45,20 @@ def main():
             continue
         z = np.load(npz)
         m = json.load(open(js))
-        st = z["stations_m"].astype(np.float64)      # SfM units
-        kappa = float(z["kappa"])                    # GPS m per SfM unit
+        st = z["stations_m"].astype(np.float64)      # ALREADY in metres (see spans_m in measure_*.json)
+        kappa = float(z["kappa"])                    # GPS m per SfM unit, reported for reference only
         if len(st) < 4:
             continue
-        # scale fixed by the documented main span, anchored on the piers
-        k_doc = a.span / (st[2] - st[1])
-        L1 = (st[1] - st[0]) * k_doc
-        L2 = (st[2] - st[1]) * k_doc
-        L3 = (st[3] - st[2]) * k_doc
+        # scale fixed by the documented main span, anchored on the piers; a ratio, not a new kappa
+        sep = st[2] - st[1]
+        if sep <= 0:
+            print(f"WARNING {label}: non-monotonic stations {st.tolist()} -- pier anchor unusable")
+            continue
+        corr = a.span / sep
+        L1 = (st[1] - st[0]) * corr
+        L2 = (st[2] - st[1]) * corr
+        L3 = (st[3] - st[2]) * corr
+        end_broken = (st[1] - st[0]) <= 0 or (st[3] - st[2]) <= 0
 
         s, t, h = (z["stha"][:, i].astype(np.float64) for i in range(3))
         hw = float(z["half_width_m"])
@@ -68,10 +73,9 @@ def main():
 
         dm = m.get("deck_rms_m", {}) or {}
         rows.append({
-            "method": label, "kappa_gps": kappa, "kappa_doc": k_doc,
-            "scale_corr_pct": 100 * (k_doc / kappa - 1),
+            "method": label, "kappa_gps": kappa, "scale_corr_pct": 100 * (corr - 1),
             "L1": L1, "L3": L3, "e1": 100 * (L1 / a.side - 1), "e3": 100 * (L3 / a.side - 1),
-            "r1": L1 / L2, "r3": L3 / L2,
+            "r1": L1 / L2, "r3": L3 / L2, "end_broken": bool(end_broken),
             "deck_rms_mm": None if dm.get("median") is None else 1000 * dm["median"],
             "n_patches": dm.get("n_patches"),
             "cells": f"{filled}/{ns * nt}", "cell_frac": 100 * filled / max(1, ns * nt),
@@ -80,21 +84,24 @@ def main():
     if not rows:
         raise SystemExit("no aligned_*.npz + measure_*.json pairs found")
 
-    print("Scale anchored on the documented 150 ft main span, piers as anchor.\n")
-    print(f"{'method':<9}{'scale corr':>11}{'L1 (m)':>9}{'e1':>8}{'L3 (m)':>9}{'e3':>8}"
+    print("Scale fixed by the documented 150 ft main span, anchored on the piers.\n")
+    print(f"{'method':<9}{'scale adj':>10}{'L1 (m)':>9}{'e1':>9}{'L3 (m)':>9}{'e3':>9}"
           f"{'L1/L2':>7}{'L3/L2':>7}{'deckRMS':>9}{'patches':>8}{'coverage':>12}")
-    print("-" * 98)
+    print("-" * 100)
     for r in rows:
         dr = f"{r['deck_rms_mm']:.1f}" if r["deck_rms_mm"] else "--"
-        print(f"{r['method']:<9}{r['scale_corr_pct']:>10.1f}%{r['L1']:>9.2f}{r['e1']:>7.1f}%"
-              f"{r['L3']:>9.2f}{r['e3']:>7.1f}%{r['r1']:>7.3f}{r['r3']:>7.3f}"
-              f"{dr:>9}{str(r['n_patches']):>8}{r['cells']:>12}")
+        flag = " !" if r["end_broken"] else ""
+        print(f"{r['method']:<9}{r['scale_corr_pct']:>9.1f}%{r['L1']:>9.2f}{r['e1']:>8.1f}%"
+              f"{r['L3']:>9.2f}{r['e3']:>8.1f}%{r['r1']:>7.3f}{r['r3']:>7.3f}"
+              f"{dr:>9}{str(r['n_patches']):>8}{r['cells']:>12}{flag}")
     print(f"\nreference: L1 = L3 = {a.side:.3f} m, L2 = {a.span:.3f} m, "
           f"so L1/L2 = L3/L2 = {a.side / a.span:.3f}")
+    print("'!' marks a method whose end detection put a deck end on the wrong side of a pier,")
+    print("   so its L1/L3 are detector failures, not measurements.")
 
     L1s = np.array([r["L1"] for r in rows]); L3s = np.array([r["L3"] for r in rows])
-    print(f"across methods: L1 {L1s.min():.2f}-{L1s.max():.2f} m (spread {L1s.ptp():.2f}), "
-          f"L3 {L3s.min():.2f}-{L3s.max():.2f} m (spread {L3s.ptp():.2f})")
+    print(f"across methods: L1 {L1s.min():.2f}-{L1s.max():.2f} m (spread {np.ptp(L1s):.2f}), "
+          f"L3 {L3s.min():.2f}-{L3s.max():.2f} m (spread {np.ptp(L3s):.2f})")
     out = os.path.join(a.measure_dir, "geom_check.json")
     with open(out, "w") as fh:
         json.dump(rows, fh, indent=2)
